@@ -6,18 +6,20 @@ name: Mirror upstream NagramXF build
 # Upstream (Keeperorowner/NagramXF) builds every push to `dev` / `canary` in
 # GitHub Actions, but:
 #   * the last GitHub Release is 12.10.1.1251 (14 Sep 2026) while `dev` is on
-#     13.2.1 / upstream Telegram code 7291;
+#     13.2.2 / upstream Telegram code 7303;
 #   * the workflow's `upload:` job (the one that pushed APKs to the Telegram
 #     channels) is fully commented out;
 #   * `permissions: contents: read` means the upstream workflow structurally
 #     cannot create a Release even if someone wanted it to.
-# So the only output is an Actions *artifact*: one ~265 MB ZIP with 4 APKs,
-# downloadable only by a logged-in GitHub user. Obtainium cannot watch that.
+# So the only output is an Actions *artifact*: a ~265 MB normal ZIP with 4 APKs
+# plus a plugin ZIP with 2 APKs, downloadable only by a logged-in GitHub user.
+# Obtainium cannot watch that.
 #
 # WHAT THIS DOES
 #
-# Mirrors that artifact into THIS repo as a normal GitHub Release holding one
-# ~59 MB APK, which Obtainium can track like any other app.
+# Mirrors both artifacts into THIS repo as one normal GitHub Release holding two
+# arm64-v8a APKs: normal (no plugin runtime) and plugin (Python plugins).
+# Obtainium can track the repo like any other app; its APK filter picks a flavor.
 #
 # It does NOT rebuild anything. The bytes come from the maintainer's own CI and
 # are signed with the keystore committed upstream at
@@ -64,15 +66,16 @@ name: Mirror upstream NagramXF build
 #   GPL-3.0 attribution for Nagram XF lives in README.md; this repo redistributes
 #   the upstream binaries unmodified, which is exactly what the license permits.
 #
-# COST PER RUN: ~59 MB in, ~59 MB out. Range requests skip the other three ABIs
-# and the universal APK, so you never touch the full 253 MB artifact.
+# COST PER RUN: one arm64 APK per flavor in and out. Range requests skip the
+# other ABIs and the universal APK, so the full normal ZIP is never downloaded.
 # ---------------------------------------------------------------------------
 
 on:
   schedule:
     # Every 30 minutes. Cheap in practice: a run that finds no new upstream build
-    # only does one `gh api` call plus a ~59 MB fetch, and the "did it change?"
-    # gate stops before publishing. Public-repo Actions minutes are unlimited.
+    # only does one `gh api` call plus the two arm64 APK fetches, and the
+    # "did it change?" gate stops before publishing. Public-repo Actions minutes
+    # are unlimited.
     #
     # Reality check on latency, worst case:
     #   upstream build itself      14-30 min  (NDK/CMake/Chaquopy, not ours to speed up)
@@ -84,24 +87,8 @@ on:
     - cron: '13,43 * * * *'
   workflow_dispatch:
     inputs:
-      channel:
-        description: 'staging = dev branch (what the beta channel used). canary = canary branch.'
-        required: true
-        default: 'canary'
-        type: choice
-        options: [staging, canary]
-      flavor:
-        description: 'normal = no plugin runtime, has x86_64. plugin = Python plugin support, arm only.'
-        required: true
-        default: 'normal'
-        type: choice
-        options: [normal, plugin]
-      abi_regex:
-        description: 'Regex selecting one APK inside the artifact ZIP'
-        required: true
-        default: 'normal-arm64-v8a\.apk$'
       rolling_tag:
-        description: 'false = one release per build (Obtainium sees each build, needs pruning). true = one rolling release, asset overwritten.'
+        description: 'false = one release per build (Obtainium sees each build, needs pruning). true = one rolling release, assets overwritten.'
         required: true
         default: 'false'
         type: choice
@@ -115,9 +102,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CHANNEL: ${{ inputs.channel || 'canary' }}
-  FLAVOR: ${{ inputs.flavor || 'normal' }}
-  ABI_REGEX: ${{ inputs.abi_regex || 'normal-arm64-v8a\.apk$' }}
+  CHANNEL: staging          # dev branch = "Staging build" (normal + plugin)
+  WF: staging.yml
+  BR: dev
+  ABI: arm64-v8a
   ROLLING: ${{ inputs.rolling_tag || 'false' }}
   EXPECTED_CERT_SHA256: 1a05a230b7d3c4703c79a5baf872396112669c4d716474be6f9e8247a54c4563
 
@@ -140,17 +128,6 @@ jobs:
           GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [ "$FLAVOR" = "plugin" ]; then
-            ART="plugin-$CHANNEL"
-          else
-            ART="normal-$CHANNEL"
-          fi
-          case "$CHANNEL" in
-            staging) WF=staging.yml; BR=dev ;;
-            canary)  WF=canary.yml;  BR=canary ;;
-            *) echo "unknown channel: $CHANNEL" >&2; exit 1 ;;
-          esac
-
           RUN_ID=""; RUN_SHA=""
           JSON=$(gh api "repos/Keeperorowner/NagramXF/actions/workflows/$WF/runs?branch=$BR&status=completed&conclusion=success&per_page=1" 2>/dev/null || true)
           if [ -n "$JSON" ]; then
@@ -162,18 +139,19 @@ jobs:
 
           # nightly.link proxies public Actions artifacts without auth and
           # honours Range requests, which is what makes single-file extraction
-          # out of a 265 MB ZIP possible.
-          URL="https://nightly.link/Keeperorowner/NagramXF/workflows/$WF/$BR/$ART.zip"
+          # out of the big ZIPs possible. Upstream publishes one artifact per
+          # flavor; both come from the same workflow run.
+          BASE="https://nightly.link/Keeperorowner/NagramXF/workflows/$WF/$BR"
 
           {
-            echo "url=$URL"
-            echo "artifact=$ART"
+            echo "url_normal=$BASE/normal-$CHANNEL.zip"
+            echo "url_plugin=$BASE/plugin-$CHANNEL.zip"
             echo "workflow=$WF"
             echo "branch=$BR"
             echo "run_id=$RUN_ID"
             echo "run_sha=$RUN_SHA"
           } >> "$GITHUB_OUTPUT"
-          echo "artifact=$ART branch=$BR upstream_run=$RUN_ID upstream_sha=$RUN_SHA"
+          echo "channel=$CHANNEL branch=$BR upstream_run=$RUN_ID upstream_sha=$RUN_SHA"
 
           # Upstream can go quiet (its releases already stalled on 2026-09-14 and
           # its Telegram channels on 2026-10-05). nightly.link always serves the
@@ -191,45 +169,62 @@ jobs:
             fi
           fi
 
-      - name: Extract only the wanted APK (range requests)
+      - name: Extract one arm64 APK from each flavor (range requests)
         id: extract
         run: |
           set -euo pipefail
-          python3 tools/extract_from_remote_zip.py \
-            "${{ steps.resolve.outputs.url }}" \
-            "$ABI_REGEX" \
-            bundle.zip > apk.sha
-          SHA=$(tail -n1 apk.sha)
-          APK=$(python3 -c "import zipfile;print(zipfile.ZipFile('bundle.zip').namelist()[0])")
-          unzip -o -q bundle.zip
-          ls -lh "$APK"
-          {
-            echo "sha=$SHA"
-            echo "apk=$APK"
-          } >> "$GITHUB_OUTPUT"
+          for F in normal plugin; do
+            URL_VAR="url_$F"
+            python3 tools/extract_from_remote_zip.py \
+              "${!URL_VAR}" \
+              "$F-$ABI\\.apk$" \
+              "bundle-$F.zip" > "sha-$F.txt"
+            SHA=$(tail -n1 "sha-$F.txt")
+            APK=$(python3 -c "import sys,zipfile;print(zipfile.ZipFile(sys.argv[1]).namelist()[0])" "bundle-$F.zip")
+            unzip -o -q "bundle-$F.zip"
+            ls -lh "$APK"
+            {
+              echo "sha_$F=$SHA"
+              echo "apk_$F=$APK"
+            } >> "$GITHUB_OUTPUT"
+          done
 
       - name: Verify signer matches the official NagramXF key
+        env:
+          APK_NORMAL: ${{ steps.extract.outputs.apk_normal }}
+          APK_PLUGIN: ${{ steps.extract.outputs.apk_plugin }}
         run: |
           set -euo pipefail
-          python3 tools/verify_signer.py "${{ steps.extract.outputs.apk }}" "$EXPECTED_CERT_SHA256"
+          for F in normal plugin; do
+            VAR="APK_$(printf '%s' "$F" | tr '[:lower:]' '[:upper:]')"
+            python3 tools/verify_signer.py "${!VAR}" "$EXPECTED_CERT_SHA256"
+          done
 
       - name: Check whether the build actually changed
         id: gate
+        env:
+          NEW_NORMAL: ${{ steps.extract.outputs.sha_normal }}
+          NEW_PLUGIN: ${{ steps.extract.outputs.sha_plugin }}
         run: |
           set -euo pipefail
-          NEW="${{ steps.extract.outputs.sha }}"
-          KEY="$CHANNEL/$FLAVOR/$ABI_REGEX"
           # state.json values are objects since the changelog feature; the
           # first runs of this repo stored a bare apk sha string - read both.
-          OLD=$(jq -r --arg k "$KEY" '(.[$k] // empty) | if type=="object" then .apk else . end' state.json 2>/dev/null || true)
-          OLD_UP=$(jq -r --arg k "$KEY" '(.[$k] // empty) | if type=="object" then (.upstream // empty) else empty end' state.json 2>/dev/null || true)
-          if [ "$OLD" = "$NEW" ]; then
+          old_apk() { jq -r --arg k "$1" '(.[$k] // empty) | if type=="object" then .apk else . end' state.json 2>/dev/null || true; }
+          old_up()  { jq -r --arg k "$1" '(.[$k] // empty) | if type=="object" then (.upstream // empty) else empty end' state.json 2>/dev/null || true; }
+          KEY_N="$CHANNEL/normal/normal-$ABI\\.apk$"
+          KEY_P="$CHANNEL/plugin/plugin-$ABI\\.apk$"
+          OLD_N=$(old_apk "$KEY_N")
+          OLD_P=$(old_apk "$KEY_P")
+          # Publish when either flavor moved; both assets then go into one release.
+          if [ "$OLD_N" = "$NEW_NORMAL" ] && [ "$OLD_P" = "$NEW_PLUGIN" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "unchanged ($NEW) - skipping publish"
+            echo "unchanged - skipping publish"
           else
+            OLD_UP=$(old_up "$KEY_N"); [ -n "$OLD_UP" ] || OLD_UP=$(old_up "$KEY_P")
             echo "changed=true" >> "$GITHUB_OUTPUT"
             echo "old_up=$OLD_UP" >> "$GITHUB_OUTPUT"
-            echo "old=${OLD:-<none>} new=$NEW old_upstream=${OLD_UP:-<none>}"
+            echo "normal: ${OLD_N:-<none>} -> $NEW_NORMAL"
+            echo "plugin: ${OLD_P:-<none>} -> $NEW_PLUGIN"
           fi
 
       - name: Collect changelog since the previous mirrored build
@@ -250,7 +245,7 @@ jobs:
           # the previous release of this stream: its notes quote the commit.
           if [ -z "$PREV_UP" ]; then
             PREV_UP=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" 2>/dev/null \
-              | jq -r --arg sig "($CHANNEL/$FLAVOR)" '.[] | select(.draft != true and .body != null and (.body | contains($sig))) | .body' \
+              | jq -r --arg sig "($CHANNEL/normal" '.[] | select(.draft != true and .body != null and (.body | contains($sig))) | .body' \
               | grep -m1 -oE 'commit/[0-9a-f]{40}' | cut -d/ -f2 || true)
             [ -n "$PREV_UP" ] && RECOVERED=1
           fi
@@ -258,7 +253,7 @@ jobs:
             if [ -z "$PREV_UP" ]; then
               echo "### What changed"
               echo
-              echo "First mirrored build of this stream ($CHANNEL/$FLAVOR): there is"
+              echo "First mirrored build of this stream ($CHANNEL/normal, $CHANNEL/plugin): there is"
               echo "no earlier mirrored build to compare against yet. From here on,"
               echo "every release lists the upstream commits added since the previous"
               echo "mirrored build of the same stream."
@@ -307,28 +302,31 @@ jobs:
         if: steps.gate.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || secrets.GITHUB_TOKEN }}
-          APK: ${{ steps.extract.outputs.apk }}
-          SHA: ${{ steps.extract.outputs.sha }}
+          APK_NORMAL: ${{ steps.extract.outputs.apk_normal }}
+          APK_PLUGIN: ${{ steps.extract.outputs.apk_plugin }}
+          SHA_NORMAL: ${{ steps.extract.outputs.sha_normal }}
+          SHA_PLUGIN: ${{ steps.extract.outputs.sha_plugin }}
           RUN_ID: ${{ steps.resolve.outputs.run_id }}
           RUN_SHA: ${{ steps.resolve.outputs.run_sha }}
           WF: ${{ steps.resolve.outputs.workflow }}
           BR: ${{ steps.resolve.outputs.branch }}
         run: |
           set -euo pipefail
-          # NagramXF-v13.2.1-37a3538(1252)-normal-arm64-v8a.apk
-          VER=$(printf '%s' "$APK"     | sed -E 's/^NagramXF-v([^-]+)-.*/\1/')
-          C7=$(printf '%s' "$APK"      | sed -E 's/^NagramXF-v[^-]+-([0-9a-f]{7}).*/\1/')
-          VCODE=$(printf '%s' "$APK"   | sed -E 's/.*\(([0-9]+)\).*/\1/')
+          # NagramXF-v13.2.2-b3eb3a7(1254)-normal-arm64-v8a.apk
+          VER=$(printf '%s' "$APK_NORMAL" | sed -E 's/^NagramXF-v([^-]+)-.*/\1/')
+          C7=$(printf '%s' "$APK_NORMAL"  | sed -E 's/^NagramXF-v[^-]+-([0-9a-f]{7}).*/\1/')
+          VCODE=$(printf '%s' "$APK_NORMAL" | sed -E 's/.*\(([0-9]+)\).*/\1/')
 
           cat > notes.md <<EOF
           Mirrored from upstream GitHub Actions. Not rebuilt, not re-signed.
 
           - Upstream: https://github.com/Keeperorowner/NagramXF
-          - Workflow: \`$WF\` on branch \`$BR\` ($CHANNEL/$FLAVOR)
+          - Workflow: \`$WF\` on branch \`$BR\` ($CHANNEL/normal, $CHANNEL/plugin)
           - Run: https://github.com/Keeperorowner/NagramXF/actions/runs/$RUN_ID
           - Commit: https://github.com/Keeperorowner/NagramXF/commit/$RUN_SHA
           - Version: $VER (versionCode $VCODE), build $C7
-          - APK sha256: \`$SHA\`
+          - APK normal sha256: \`$SHA_NORMAL\`
+          - APK plugin sha256: \`$SHA_PLUGIN\`
           - Signer cert sha256: \`$EXPECTED_CERT_SHA256\` (same key as official releases)
           EOF
           sed -i 's/^          //' notes.md
@@ -338,21 +336,21 @@ jobs:
           cat notes.md
 
           if [ "$ROLLING" = "true" ]; then
-            TAG="nagramxf-$CHANNEL-$FLAVOR-latest"
+            TAG="nagramxf-$CHANNEL-latest"
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" "$APK" --clobber
+              gh release upload "$TAG" "$APK_NORMAL" "$APK_PLUGIN" --clobber
               gh release edit "$TAG" --notes-file notes.md \
-                --title "NagramXF $VER ($VCODE) $CHANNEL/$FLAVOR [rolling]"
+                --title "NagramXF $VER ($VCODE) $CHANNEL normal+plugin [rolling]"
             else
-              gh release create "$TAG" "$APK" --prerelease \
-                --title "NagramXF $VER ($VCODE) $CHANNEL/$FLAVOR [rolling]" \
+              gh release create "$TAG" "$APK_NORMAL" "$APK_PLUGIN" --prerelease \
+                --title "NagramXF $VER ($VCODE) $CHANNEL normal+plugin [rolling]" \
                 --notes-file notes.md
             fi
             echo "published -> $TAG"
           else
             TAG="ci-$VER-$C7-$(date -u +%Y%m%d%H%M%S)"
-            gh release create "$TAG" "$APK" --prerelease \
-              --title "NagramXF $VER ($VCODE) $CHANNEL/$FLAVOR $C7" \
+            gh release create "$TAG" "$APK_NORMAL" "$APK_PLUGIN" --prerelease \
+              --title "NagramXF $VER ($VCODE) $CHANNEL normal+plugin $C7" \
               --notes-file notes.md
             echo "published -> $TAG"
           fi
@@ -364,9 +362,9 @@ jobs:
           KEEP: '20'
         run: |
           set -euo pipefail
-          # One release per build means assets pile up at ~59 MB each. Keep the
-          # newest $KEEP and delete the rest, so Obtainium can still fall back to
-          # an older build while the repo does not grow without bound.
+          # One release per build means two assets per release. Keep the newest
+          # $KEEP and delete the rest, so Obtainium can still fall back to an
+          # older build while the repo does not grow without bound.
           gh release list --limit 300 --json tagName,createdAt \
             | jq -r '[.[] | select(.tagName | startswith("ci-"))]
                      | sort_by(.createdAt) | reverse | .[].tagName' \
@@ -382,19 +380,23 @@ jobs:
         if: steps.gate.outputs.changed == 'true'
         env:
           RUN_SHA: ${{ steps.resolve.outputs.run_sha }}
+          SHA_NORMAL: ${{ steps.extract.outputs.sha_normal }}
+          SHA_PLUGIN: ${{ steps.extract.outputs.sha_plugin }}
         run: |
           set -euo pipefail
-          KEY="$CHANNEL/$FLAVOR/$ABI_REGEX"
           [ -f state.json ] || echo '{}' > state.json
           # object value: apk sha (the publish gate) + upstream commit sha
           # (the comparison base for the next release's changelog)
-          jq --arg k "$KEY" --arg v "${{ steps.extract.outputs.sha }}" --arg u "$RUN_SHA" \
-            '.[$k]={apk:$v, upstream:$u}' state.json > s.tmp
+          jq --arg k1 "$CHANNEL/normal/normal-$ABI\\.apk$" --arg v1 "$SHA_NORMAL" \
+             --arg k2 "$CHANNEL/plugin/plugin-$ABI\\.apk$" --arg v2 "$SHA_PLUGIN" \
+             --arg u "$RUN_SHA" \
+             '.[$k1]={apk:$v1,upstream:$u} | .[$k2]={apk:$v2,upstream:$u}' \
+             state.json > s.tmp
           mv s.tmp state.json
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: record mirrored build ${{ steps.extract.outputs.sha }}"
+            git commit -m "chore: record mirrored build $SHA_NORMAL / $SHA_PLUGIN"
             git push
           fi
