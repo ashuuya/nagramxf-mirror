@@ -362,7 +362,7 @@ jobs:
         if: steps.gate.outputs.changed == 'true' && env.ROLLING == 'false'
         env:
           GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN || secrets.GITHUB_TOKEN }}
-          KEEP: '20'
+          KEEP: '10'
         run: |
           set -euo pipefail
           # One release per build means two assets per release. Keep the newest
