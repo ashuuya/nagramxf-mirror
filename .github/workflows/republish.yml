@@ -171,12 +171,15 @@ jobs:
 
       - name: Extract one arm64 APK from each flavor (range requests)
         id: extract
+        env:
+          URL_NORMAL: ${{ steps.resolve.outputs.url_normal }}
+          URL_PLUGIN: ${{ steps.resolve.outputs.url_plugin }}
         run: |
           set -euo pipefail
           for F in normal plugin; do
-            URL_VAR="url_$F"
+            VAR="URL_$(printf '%s' "$F" | tr '[:lower:]' '[:upper:]')"
             python3 tools/extract_from_remote_zip.py \
-              "${!URL_VAR}" \
+              "${!VAR}" \
               "$F-$ABI\\.apk$" \
               "bundle-$F.zip" > "sha-$F.txt"
             SHA=$(tail -n1 "sha-$F.txt")
