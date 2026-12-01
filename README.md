@@ -1,7 +1,3 @@
----
-date created: 2026-12-01T00:13:57+08:00
-date modified: 2026-12-01T20:56:28+08:00
----
 # nagramxf-mirror
 
 Обновления Nagram XF в виде нормальных GitHub-релизов.
