@@ -1,10 +1,10 @@
 {
   "staging/normal/normal-arm64-v8a\\.apk$": {
-    "apk": "ce3489a849271fec02625305e932b97335cdc677cfa411b811cec8d984c78064",
-    "upstream": "8d3b67f6760648ac97bb4d5e312ce56fa29b6c6a"
+    "apk": "c8c90768a9525a66c42ea03ad94f0e4e8e86924de941dd072e9f4d5997186969",
+    "upstream": "04adca1c8de472d350137d2f5b7e3fd8f8769989"
   },
   "staging/plugin/plugin-arm64-v8a\\.apk$": {
-    "apk": "7cf1ad38beae5acac749553ca77f7dc820b5c4d61f8afb2a0a73c6357fe16dce",
-    "upstream": "8d3b67f6760648ac97bb4d5e312ce56fa29b6c6a"
+    "apk": "381060e7180fc3d007699d41e489231146ac6644f62c3a79ecb0e233f76b574c",
+    "upstream": "04adca1c8de472d350137d2f5b7e3fd8f8769989"
   }
 }
